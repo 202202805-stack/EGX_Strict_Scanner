@@ -21,13 +21,19 @@ jobs:
 
       - name: Install Dependencies
         run: |
-          pip install pandas numpy requests yfinance openpyxl
+          pip install pandas numpy requests yfinance openpyxl alpaca-py
 
       - name: Run Script
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py
+
+      - name: Execute Trades on Alpaca Paper
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        run: python execute_trades.py
 
       # --- تحديث ملف التقرير الثابت وملف الكاش داخل المستودع ---
       - name: Commit and Push Report & Cache
