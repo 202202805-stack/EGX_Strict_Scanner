@@ -350,15 +350,24 @@ def send_open_trades_to_telegram(open_trades_df):
                 print("⏭️ نفس الصفقات المفتوحة تم إرسالها مسبقاً، تم تخطي الإرسال لمنع التكرار.")
                 return
 
-    lines = [f"🚨 <b>الفرص النشطة المفتوحة حالياً ({len(open_trades_df)}):</b>\n"]
+    blocks = []
     for _, row in open_trades_df.iterrows():
-        lines.append(
-            f"🔹 <b>{row['Ticker']}</b> | دخول: <code>{row['Entry Price']}</code>\n"
-            f"   • إغلاق الدخول: <code>{row['Entry Day Close']}</code>\n"
-            f"   • الهدف 🎯: <code>{row['Target Price']}</code> | الوقف 🛑: <code>{row['Stop Loss']}</code>\n"
-            f"   • العائد الحالي: <b>{row['Return']}</b> (منذ {row['Entry Date']})\n"
+        entry_date_str = row['Entry Date'].strftime('%d-%m-%Y') if hasattr(row['Entry Date'], 'strftime') else str(row['Entry Date'])
+        
+        block = (
+            f"📈 السهم: <code>{row['Ticker']}</code>\n"
+            f"📅 تاريخ الدخول: {entry_date_str}\n"
+            f"📩 سعر الدعم: {row['Entry Price']}\n"
+            f"🔔 سعر إغلاق يوم الدخول: {row['Entry Day Close']}\n"
+            f"💲 السعر الحالي: {row['Exit Price']}\n"
+            f"📊 العائد العائم: {row['Return']}\n"
+            f"🎯 الهدف : {row['Target Price']}\n"
+            f"🛑 وقف الخسارة : {row['Stop Loss']}"
         )
-    text = "\n".join(lines)
+        blocks.append(block)
+
+    separator = "\n" + "=" * 18 + "\n"
+    text = separator + separator.join(blocks) + separator
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
