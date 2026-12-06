@@ -320,25 +320,38 @@ def process_stock(ticker, start_dt, end_dt):
     return trades
 
 def send_open_trades_to_telegram(open_trades_df):
-    token = os.environ.get("TELEGRAM_TOKEN")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     
     if not token or not chat_id:
-        print("⚠️ متغيرات تليجرام (TELEGRAM_TOKEN / TELEGRAM_CHAT_ID) غير مضبوطة.")
+        print("⚠️ متغيرات تليجرام (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) غير مضبوطة.")
         return
 
     if open_trades_df.empty:
-        text = "📭 <b>تقرير الفرص المفتوحة:</b>\nلا توجد صفقات مفتوحة حالياً مطابقة للشروط."
-    else:
-        lines = [f"🚨 <b>الفرص النشطة المفتوحة حالياً ({len(open_trades_df)}):</b>\n"]
-        for _, row in open_trades_df.iterrows():
-            lines.append(
-                f"🔹 <b>{row['Ticker']}</b> | دخول: <code>{row['Entry Price']}</code>\n"
-                f"   • إغلاق الدخول: <code>{row['Entry Day Close']}</code>\n"
-                f"   • الهدف 🎯: <code>{row['Target Price']}</code> | الوقف 🛑: <code>{row['Stop Loss']}</code>\n"
-                f"   • العائد الحالي: <b>{row['Return']}</b> (منذ {row['Entry Date']})\n"
-            )
-        text = "\n".join(lines)
+        print("📭 لا توجد صفقات مفتوحة حالياً.")
+        return
+
+    # إنشاء بصمة فريدة للصفقات المفتوحة الحالية لمنع التكرار
+    current_signature = "|".join(
+        sorted(f"{row['Ticker']}_{row['Entry Date']}" for _, row in open_trades_df.iterrows())
+    )
+
+    cache_file = "last_sent.txt"
+    if os.path.exists(cache_file):
+        with open(cache_file, "r", encoding="utf-8") as f:
+            if f.read().strip() == current_signature:
+                print("⏭️ نفس الصفقات المفتوحة تم إرسالها مسبقاً، تم تخطي الإرسال لمنع التكرار.")
+                return
+
+    lines = [f"🚨 <b>الفرص النشطة المفتوحة حالياً ({len(open_trades_df)}):</b>\n"]
+    for _, row in open_trades_df.iterrows():
+        lines.append(
+            f"🔹 <b>{row['Ticker']}</b> | دخول: <code>{row['Entry Price']}</code>\n"
+            f"   • إغلاق الدخول: <code>{row['Entry Day Close']}</code>\n"
+            f"   • الهدف 🎯: <code>{row['Target Price']}</code> | الوقف 🛑: <code>{row['Stop Loss']}</code>\n"
+            f"   • العائد الحالي: <b>{row['Return']}</b> (منذ {row['Entry Date']})\n"
+        )
+    text = "\n".join(lines)
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
@@ -355,6 +368,11 @@ def send_open_trades_to_telegram(open_trades_df):
             if response.status_code != 200:
                 print(f"❌ فشل إرسال رسالة تليجرام: {response.status_code} | {response.text}")
                 return
+
+        # تحديث ملف الكاش بعد نجاح الإرسال
+        with open(cache_file, "w", encoding="utf-8") as f:
+            f.write(current_signature)
+
         print("📨 تم إرسال تفاصيل الصفقات المفتوحة إلى تليجرام بنجاح!")
     except Exception as e:
         print(f"❌ خطأ أثناء الاتصال بتليجرام: {e}")
@@ -413,7 +431,6 @@ def run_comprehensive_backtest():
         send_open_trades_to_telegram(open_trades_df)
     else:
         print("\n⚠️ لا توجد صفقات مطابقة للمحددات الصارمة خلال السنة الأخيرة.")
-        send_open_trades_to_telegram(pd.DataFrame())
 
 if __name__ == "__main__":
     run_comprehensive_backtest()
