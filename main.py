@@ -4,6 +4,7 @@ import numpy as np
 from datetime import datetime, timedelta
 import os
 import sys
+import requests
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 # --- الإعدادات الفنية ---
@@ -318,6 +319,46 @@ def process_stock(ticker, start_dt, end_dt):
     except Exception: pass
     return trades
 
+def send_open_trades_to_telegram(open_trades_df):
+    token = os.environ.get("TELEGRAM_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    
+    if not token or not chat_id:
+        print("⚠️ متغيرات تليجرام (TELEGRAM_TOKEN / TELEGRAM_CHAT_ID) غير مضبوطة.")
+        return
+
+    if open_trades_df.empty:
+        text = "📭 <b>تقرير الفرص المفتوحة:</b>\nلا توجد صفقات مفتوحة حالياً مطابقة للشروط."
+    else:
+        lines = [f"🚨 <b>الفرص النشطة المفتوحة حالياً ({len(open_trades_df)}):</b>\n"]
+        for _, row in open_trades_df.iterrows():
+            lines.append(
+                f"🔹 <b>{row['Ticker']}</b> | دخول: <code>{row['Entry Price']}</code>\n"
+                f"   • إغلاق الدخول: <code>{row['Entry Day Close']}</code>\n"
+                f"   • الهدف 🎯: <code>{row['Target Price']}</code> | الوقف 🛑: <code>{row['Stop Loss']}</code>\n"
+                f"   • العائد الحالي: <b>{row['Return']}</b> (منذ {row['Entry Date']})\n"
+            )
+        text = "\n".join(lines)
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    try:
+        for i in range(0, len(text), 4000):
+            response = requests.post(
+                url,
+                json={
+                    "chat_id": chat_id,
+                    "text": text[i:i+4000],
+                    "parse_mode": "HTML"
+                },
+                timeout=30
+            )
+            if response.status_code != 200:
+                print(f"❌ فشل إرسال رسالة تليجرام: {response.status_code} | {response.text}")
+                return
+        print("📨 تم إرسال تفاصيل الصفقات المفتوحة إلى تليجرام بنجاح!")
+    except Exception as e:
+        print(f"❌ خطأ أثناء الاتصال بتليجرام: {e}")
+
 def run_comprehensive_backtest():
     end_date = datetime.now()
     start_date = end_date - timedelta(days=1 * 365)
@@ -345,7 +386,8 @@ def run_comprehensive_backtest():
         df_res['Sort_Order'] = df_res['Status'].apply(lambda x: 0 if x == 'Open ⏳' else 1)
         df_res = df_res.sort_values(by=['Sort_Order', 'Entry Date'], ascending=[True, False]).drop(columns=['Sort_Order'])
         
-        filename = f"US_1Year_Scanner_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        os.makedirs("reports", exist_ok=True)
+        filename = f"reports/US_1Year_Scanner_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
         
         with pd.ExcelWriter(filename, engine='openpyxl') as writer:
             df_res.to_excel(writer, index=False, sheet_name='Trades Report')
@@ -367,7 +409,14 @@ def run_comprehensive_backtest():
             win_rate = (len(closed_trades[closed_trades['Status'] == 'Win ✅'])/len(closed_trades))*100
             print(f"\n🎯 نسبة نجاح الاستراتيجية: {win_rate:.2f}%")
         print("═"*50)
+
+        send_open_trades_to_telegram(open_trades_df)
     else:
+        print("\n⚠️ لا توجد صفقات مطابقة للمحددات الصارمة خلال السنة الأخيرة.")
+        send_open_trades_to_telegram(pd.DataFrame())
+
+if __name__ == "__main__":
+    run_comprehensive_backtest()
         print("\n⚠️ لا توجد صفقات مطابقة للمحددات الصارمة خلال السنة الأخيرة.")
 
 if __name__ == "__main__":
