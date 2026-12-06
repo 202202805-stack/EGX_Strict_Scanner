@@ -2,8 +2,8 @@ import glob
 import os
 import pandas as pd
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest
-from alpaca.trading.enums import OrderSide, TimeInForce
+from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest, GetOrdersRequest
+from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
 
 API_KEY = os.environ.get("ALPACA_API_KEY", "").strip()
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
@@ -11,8 +11,8 @@ SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
 if not API_KEY or not SECRET_KEY:
     raise RuntimeError("Missing ALPACA_API_KEY or ALPACA_SECRET_KEY in environment variables.")
 
-# ابدأ بـ True لمراجعة الأوامر في السجل أولاً، ثم غيّرها إلى False للتنفيذ الفعلي على Paper
-DRY_RUN = True
+# تم التفعيل للتنفيذ الفعلي على حساب Paper Trading
+DRY_RUN = False
 
 MAX_OPEN_TRADES = 2
 ALLOCATION_PER_TRADE = 0.50
@@ -36,24 +36,35 @@ def main():
 
     account = trading_client.get_account()
     open_positions = trading_client.get_all_positions()
+    open_orders = trading_client.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.OPEN))
 
     equity = float(account.equity)
     cash = float(account.cash)
-    current_open_count = len(open_positions)
-    open_symbols = {pos.symbol.strip().upper() for pos in open_positions}
 
-    print(f"Account Status : {account.status}")
-    print(f"Equity         : ${equity:,.2f}")
-    print(f"Cash           : ${cash:,.2f}")
-    print(f"Open Positions : {current_open_count} / {MAX_OPEN_TRADES}")
+    open_position_symbols = {pos.symbol.strip().upper() for pos in open_positions}
+    pending_order_symbols = {
+        order.symbol.strip().upper()
+        for order in open_orders
+        if getattr(order, "symbol", None)
+    }
 
-    available_slots = MAX_OPEN_TRADES - current_open_count
+    active_symbols = open_position_symbols | pending_order_symbols
+    current_active_count = len(active_symbols)
+
+    print(f"Account Status   : {account.status}")
+    print(f"Equity           : ${equity:,.2f}")
+    print(f"Cash             : ${cash:,.2f}")
+    print(f"Open Positions   : {len(open_positions)}")
+    print(f"Pending Orders   : {len(open_orders)}")
+    print(f"Active / Max     : {current_active_count} / {MAX_OPEN_TRADES}")
+
+    available_slots = MAX_OPEN_TRADES - current_active_count
     if available_slots <= 0:
-        print("Max open trades (2) reached. No new orders will be placed.")
+        print("Max open/active trades (2) reached. No new orders will be placed.")
         return
 
     excel_path = find_scanner_excel()
-    print(f"Reading Excel  : {excel_path}")
+    print(f"Reading Excel    : {excel_path}")
     df = pd.read_excel(excel_path)
 
     required_cols = ["Ticker", "Entry Price", "Target Price", "Stop Loss", "Status"]
@@ -78,8 +89,8 @@ def main():
             break
 
         ticker = str(row["Ticker"]).strip().upper()
-        if not ticker or ticker in open_symbols:
-            print(f"Skip {ticker}: already open or invalid.")
+        if not ticker or ticker in active_symbols:
+            print(f"Skip {ticker}: already has an open position or pending order.")
             continue
 
         try:
@@ -127,7 +138,7 @@ def main():
             response = trading_client.submit_order(order_data=bracket_order)
             print(f"[SENT] Order ID: {response.id} | Status: {response.status}")
             cash -= order_cost
-            open_symbols.add(ticker)
+            active_symbols.add(ticker)
 
         executed_count += 1
 
