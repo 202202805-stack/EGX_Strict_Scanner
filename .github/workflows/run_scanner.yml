@@ -29,10 +29,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py
 
-      # --- حفظ تقرير الإكسيل وملف الكاش داخل المستودع ---
-      - name: Commit and Push Reports & Cache
+      # --- تحديث ملف التقرير الثابت وملف الكاش داخل المستودع ---
+      - name: Commit and Push Report & Cache
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add reports/*.xlsx last_sent.txt 2>/dev/null || true
+          git add US_Scanner_Report.xlsx last_sent.txt 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "📊 تحديث تقرير الأسهم والكاش [skip ci]" && git pull --rebase && git push)
