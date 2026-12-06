@@ -12,10 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
@@ -29,10 +29,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py
 
-      # --- حفظ ملف الكاش داخل المستودع لمنع التكرار نهائياً ---
-      - name: Commit and Push Cache File
+      # --- حفظ تقرير الإكسيل وملف الكاش داخل المستودع ---
+      - name: Commit and Push Reports & Cache
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add last_sent.txt
-          git diff --quiet && git diff --staged --quiet || (git commit -m "update telegram message cache [skip ci]" && git pull --rebase && git push)
+          git add reports/*.xlsx last_sent.txt 2>/dev/null || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "📊 تحديث تقرير الأسهم والكاش [skip ci]" && git pull --rebase && git push)
