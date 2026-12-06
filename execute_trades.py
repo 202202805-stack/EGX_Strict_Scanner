@@ -1,12 +1,17 @@
+from datetime import datetime, timezone
 import glob
 import os
 import pandas as pd
+import requests
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest, GetOrdersRequest
 from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
 
 API_KEY = os.environ.get("ALPACA_API_KEY", "").strip()
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
+
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 if not API_KEY or not SECRET_KEY:
     raise RuntimeError("Missing ALPACA_API_KEY or ALPACA_SECRET_KEY in environment variables.")
@@ -18,6 +23,26 @@ MAX_OPEN_TRADES = 2
 ALLOCATION_PER_TRADE = 0.50
 
 PREFERRED_EXCEL_FILE = "US_Scanner_Report.xlsx"
+
+
+def send_telegram_message(text: str) -> None:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("[Telegram] Skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set.")
+        return
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": text,
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=15)
+        if resp.status_code == 200:
+            print("[Telegram] Notification sent successfully.")
+        else:
+            print(f"[Telegram] Failed ({resp.status_code}): {resp.text}")
+    except Exception as exc:
+        print(f"[Telegram] Error sending message: {exc}")
 
 
 def find_scanner_excel() -> str:
@@ -83,6 +108,7 @@ def main():
     print(f"Budget per trade (50%): ${budget_per_trade:,.2f}")
 
     executed_count = 0
+    sent_messages = []
 
     for _, row in open_signals.iterrows():
         if executed_count >= available_slots:
@@ -137,10 +163,29 @@ def main():
             )
             response = trading_client.submit_order(order_data=bracket_order)
             print(f"[SENT] Order ID: {response.id} | Status: {response.status}")
+
+            now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            msg = (
+                f"✅ تم إرسال أمر شراء (Alpaca Paper)\n"
+                f"• السهم: {ticker}\n"
+                f"• الكمية: {qty} سهم\n"
+                f"• سعر الإشارة التقديري: ${entry_price:,.2f}\n"
+                f"• الهدف (Target): ${target_price:,.2f}\n"
+                f"• وقف الخسارة (Stop Loss): ${stop_loss:,.2f}\n"
+                f"• التكلفة التقديرية: ${order_cost:,.2f}\n"
+                f"• حالة الأمر: {response.status}\n"
+                f"• التاريخ والوقت: {now_utc}"
+            )
+            sent_messages.append(msg)
+
             cash -= order_cost
             active_symbols.add(ticker)
 
         executed_count += 1
+
+    if sent_messages:
+        full_notification = "\n\n".join(sent_messages)
+        send_telegram_message(full_notification)
 
 
 if __name__ == "__main__":
