@@ -423,8 +423,8 @@ def run_comprehensive_backtest():
         df_res['Sort_Order'] = df_res['Status'].apply(lambda x: 0 if x == 'Open ⏳' else 1)
         df_res = df_res.sort_values(by=['Sort_Order', 'Entry Date'], ascending=[True, False]).drop(columns=['Sort_Order'])
         
-        os.makedirs("reports", exist_ok=True)
-        filename = f"reports/US_1Year_Scanner_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        # اسم ثابت للملف حتى يتم استبداله وتحديثه في كل تشغيل بدلاً من إنشاء ملفات متعددة
+        filename = "US_Scanner_Report.xlsx"
         
         with pd.ExcelWriter(filename, engine='openpyxl') as writer:
             df_res.to_excel(writer, index=False, sheet_name='Trades Report')
@@ -450,6 +450,10 @@ def run_comprehensive_backtest():
         send_open_trades_to_telegram(open_trades_df)
     else:
         print("\n⚠️ لا توجد صفقات مطابقة للمحددات الصارمة خلال السنة الأخيرة.")
+
+
+if __name__ == "__main__":
+    run_comprehensive_backtest()
 
 
 if __name__ == "__main__":
