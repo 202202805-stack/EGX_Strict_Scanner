@@ -81,14 +81,17 @@ us_stocks = [
     "O", "SPG", "PSA", "WELL", "VTR", "AVB", "EQR", "ESS", "MAA", "IRM"
 ]
 
+
 class SuppressStdOut:
     def __enter__(self):
         self._original_stderr = sys.stderr
         self.devnull = open(os.devnull, 'w')
         sys.stderr = self.devnull
+
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.devnull.close()
         sys.stderr = self._original_stderr
+
 
 def find_steel_supports_optimized(df):
     lows = df['low'].values
@@ -144,6 +147,7 @@ def find_steel_supports_optimized(df):
                     break
     return steel_levels
 
+
 def process_stock(ticker, start_dt, end_dt):
     trades = []
     try:
@@ -152,7 +156,8 @@ def process_stock(ticker, start_dt, end_dt):
             splits = ticker_obj.splits
             df = yf.download(ticker, start=start_dt, end=end_dt, interval="1d", progress=False, auto_adjust=True)
             
-        if df.empty or len(df) < 50: return trades
+        if df.empty or len(df) < 50:
+            return trades
         
         if isinstance(df.columns, pd.MultiIndex): 
             df.columns = df.columns.get_level_values(0)
@@ -216,7 +221,7 @@ def process_stock(ticker, start_dt, end_dt):
                     if i > p2_idx + 1:
                         post_closes = closes[p2_idx + 1 : i]
                         if np.any(post_closes < lvl):
-                            continue # تجاهل الدعم لكونه كُسر سابقاً
+                            continue  # تجاهل الدعم لكونه كُسر سابقاً
 
                     upper_bound = lvl * 1.01
                     lower_bound = lvl * 0.99
@@ -316,8 +321,10 @@ def process_stock(ticker, start_dt, end_dt):
                         'Days Held': (dates[i] - entry_d).days
                     })
 
-    except Exception: pass
+    except Exception:
+        pass
     return trades
+
 
 def send_open_trades_to_telegram(open_trades_df):
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -377,6 +384,7 @@ def send_open_trades_to_telegram(open_trades_df):
     except Exception as e:
         print(f"❌ خطأ أثناء الاتصال بتليجرام: {e}")
 
+
 def run_comprehensive_backtest():
     end_date = datetime.now()
     start_date = end_date - timedelta(days=1 * 365)
@@ -386,7 +394,7 @@ def run_comprehensive_backtest():
 
     print(f"[{datetime.now().strftime('%H:%M:%S')}] 🚀 تشغيل المنظومة المحدثة بالتعديلات الشاملة")
     print(f"📅 فحص البيانات التاريخية لآخر سنة من: {start_str} إلى: {end_str}")
-    print("─"*60)
+    print("─" * 60)
     
     all_results = []
     with ProcessPoolExecutor() as executor:
@@ -394,9 +402,11 @@ def run_comprehensive_backtest():
         done = 0
         for future in as_completed(futures):
             res = future.result()
-            if res: all_results.extend(res)
+            if res:
+                all_results.extend(res)
             done += 1
-            if done % 40 == 0: print(f"🔄 تم معالجة {done}/{len(us_stocks)} سهم...")
+            if done % 40 == 0:
+                print(f"🔄 تم معالجة {done}/{len(us_stocks)} سهم...")
 
     if all_results:
         df_res = pd.DataFrame(all_results)
@@ -414,8 +424,8 @@ def run_comprehensive_backtest():
                 max_length = max([len(str(cell.value)) for cell in col])
                 worksheet.column_dimensions[col[0].column_letter].width = max_length + 3
 
-        print("\n" + "═"*50)
-        print(f"✅ تم الفحص بنجاح طبقاً للتحديثات الجديدة!")
+        print("\n" + "═" * 50)
+        print("✅ تم الفحص بنجاح طبقاً للتحديثات الجديدة!")
         print(f"📁 ملف التقرير: {filename}")
         print(f"📈 إجمالي الصفقات المكتشفة: {len(df_res)}")
         
@@ -424,17 +434,14 @@ def run_comprehensive_backtest():
         
         closed_trades = df_res[df_res['Status'] != 'Open ⏳']
         if len(closed_trades) > 0:
-            win_rate = (len(closed_trades[closed_trades['Status'] == 'Win ✅'])/len(closed_trades))*100
+            win_rate = (len(closed_trades[closed_trades['Status'] == 'Win ✅']) / len(closed_trades)) * 100
             print(f"\n🎯 نسبة نجاح الاستراتيجية: {win_rate:.2f}%")
-        print("═"*50)
+        print("═" * 50)
 
         send_open_trades_to_telegram(open_trades_df)
     else:
         print("\n⚠️ لا توجد صفقات مطابقة للمحددات الصارمة خلال السنة الأخيرة.")
 
-if __name__ == "__main__":
-    run_comprehensive_backtest()
-        print("\n⚠️ لا توجد صفقات مطابقة للمحددات الصارمة خلال السنة الأخيرة.")
 
 if __name__ == "__main__":
     run_comprehensive_backtest()
