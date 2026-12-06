@@ -1,0 +1,136 @@
+import glob
+import os
+import pandas as pd
+from alpaca.trading.client import TradingClient
+from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest
+from alpaca.trading.enums import OrderSide, TimeInForce
+
+API_KEY = os.environ.get("ALPACA_API_KEY", "").strip()
+SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
+
+if not API_KEY or not SECRET_KEY:
+    raise RuntimeError("Missing ALPACA_API_KEY or ALPACA_SECRET_KEY in environment variables.")
+
+# ابدأ بـ True لمراجعة الأوامر في السجل أولاً، ثم غيّرها إلى False للتنفيذ الفعلي على Paper
+DRY_RUN = True
+
+MAX_OPEN_TRADES = 2
+ALLOCATION_PER_TRADE = 0.50
+
+PREFERRED_EXCEL_FILE = "US_Scanner_Report.xlsx"
+
+
+def find_scanner_excel() -> str:
+    if os.path.exists(PREFERRED_EXCEL_FILE):
+        return PREFERRED_EXCEL_FILE
+
+    matches = glob.glob("US_*.xlsx")
+    if not matches:
+        raise FileNotFoundError("No US_Scanner_Report.xlsx or US_*.xlsx file found in repository.")
+    matches.sort(reverse=True)
+    return matches[0]
+
+
+def main():
+    trading_client = TradingClient(API_KEY, SECRET_KEY, paper=True)
+
+    account = trading_client.get_account()
+    open_positions = trading_client.get_all_positions()
+
+    equity = float(account.equity)
+    cash = float(account.cash)
+    current_open_count = len(open_positions)
+    open_symbols = {pos.symbol.strip().upper() for pos in open_positions}
+
+    print(f"Account Status : {account.status}")
+    print(f"Equity         : ${equity:,.2f}")
+    print(f"Cash           : ${cash:,.2f}")
+    print(f"Open Positions : {current_open_count} / {MAX_OPEN_TRADES}")
+
+    available_slots = MAX_OPEN_TRADES - current_open_count
+    if available_slots <= 0:
+        print("Max open trades (2) reached. No new orders will be placed.")
+        return
+
+    excel_path = find_scanner_excel()
+    print(f"Reading Excel  : {excel_path}")
+    df = pd.read_excel(excel_path)
+
+    required_cols = ["Ticker", "Entry Price", "Target Price", "Stop Loss", "Status"]
+    missing = [col for col in required_cols if col not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns: {missing}")
+
+    df["Status_Clean"] = df["Status"].astype(str).str.strip().str.lower()
+    open_signals = df[df["Status_Clean"].str.startswith("open")].copy()
+
+    if open_signals.empty:
+        print("No Open signals found in Excel.")
+        return
+
+    budget_per_trade = equity * ALLOCATION_PER_TRADE
+    print(f"Budget per trade (50%): ${budget_per_trade:,.2f}")
+
+    executed_count = 0
+
+    for _, row in open_signals.iterrows():
+        if executed_count >= available_slots:
+            break
+
+        ticker = str(row["Ticker"]).strip().upper()
+        if not ticker or ticker in open_symbols:
+            print(f"Skip {ticker}: already open or invalid.")
+            continue
+
+        try:
+            entry_price = round(float(row["Entry Price"]), 2)
+            target_price = round(float(row["Target Price"]), 2)
+            stop_loss = round(float(row["Stop Loss"]), 2)
+        except (TypeError, ValueError):
+            print(f"Skip {ticker}: invalid price values.")
+            continue
+
+        if entry_price <= 0 or target_price <= entry_price or stop_loss >= entry_price:
+            print(f"Skip {ticker}: invalid price levels (Entry={entry_price}, Target={target_price}, Stop={stop_loss}).")
+            continue
+
+        qty = int(budget_per_trade // entry_price)
+        if qty < 1:
+            print(f"Skip {ticker}: allocated ${budget_per_trade:,.2f} < 1 share (${entry_price:,.2f}).")
+            continue
+
+        order_cost = qty * entry_price
+        if order_cost > cash:
+            print(f"Skip {ticker}: insufficient cash (${cash:,.2f}) for ${order_cost:,.2f}.")
+            continue
+
+        print("-" * 50)
+        print(f"Symbol      : {ticker}")
+        print(f"Qty         : {qty}")
+        print(f"Est. Cost   : ${order_cost:,.2f}")
+        print(f"Entry       : ${entry_price:,.2f}")
+        print(f"Target      : ${target_price:,.2f}")
+        print(f"Stop Loss   : ${stop_loss:,.2f}")
+
+        if DRY_RUN:
+            print("[DRY_RUN = True] Order simulated only.")
+        else:
+            bracket_order = MarketOrderRequest(
+                symbol=ticker,
+                qty=qty,
+                side=OrderSide.BUY,
+                time_in_force=TimeInForce.DAY,
+                order_class="bracket",
+                take_profit=TakeProfitRequest(limit_price=target_price),
+                stop_loss=StopLossRequest(stop_price=stop_loss),
+            )
+            response = trading_client.submit_order(order_data=bracket_order)
+            print(f"[SENT] Order ID: {response.id} | Status: {response.status}")
+            cash -= order_cost
+            open_symbols.add(ticker)
+
+        executed_count += 1
+
+
+if __name__ == "__main__":
+    main()
