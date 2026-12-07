@@ -3,6 +3,7 @@ import glob
 import os
 import pandas as pd
 import requests
+from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest, GetOrdersRequest
 from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
@@ -54,6 +55,18 @@ def find_scanner_excel() -> str:
         raise FileNotFoundError("No US_Scanner_Report.xlsx or US_*.xlsx file found in repository.")
     matches.sort(reverse=True)
     return matches[0]
+
+
+def get_latest_market_price(trading_client: TradingClient, symbol: str, fallback_price: float) -> float:
+    try:
+        latest_trade = trading_client.get_latest_trade(symbol)
+        if latest_trade and getattr(latest_trade, "price", None):
+            price = float(latest_trade.price)
+            if price > 0:
+                return round(price, 2)
+    except Exception:
+        pass
+    return fallback_price
 
 
 def main():
@@ -131,12 +144,21 @@ def main():
             print(f"Skip {ticker}: invalid price levels (Entry={entry_price}, Target={target_price}, Stop={stop_loss}).")
             continue
 
-        qty = int(budget_per_trade // entry_price)
-        if qty < 1:
-            print(f"Skip {ticker}: allocated ${budget_per_trade:,.2f} < 1 share (${entry_price:,.2f}).")
+        live_price = get_latest_market_price(trading_client, ticker, entry_price)
+        if stop_loss >= (live_price - 0.01):
+            print(f"Skip {ticker}: stop_loss (${stop_loss:,.2f}) is not below current market price (${live_price:,.2f}).")
             continue
 
-        order_cost = qty * entry_price
+        if target_price <= (live_price + 0.01):
+            print(f"Skip {ticker}: target_price (${target_price:,.2f}) is not above current market price (${live_price:,.2f}).")
+            continue
+
+        qty = int(budget_per_trade // live_price)
+        if qty < 1:
+            print(f"Skip {ticker}: allocated ${budget_per_trade:,.2f} < 1 share (${live_price:,.2f}).")
+            continue
+
+        order_cost = qty * live_price
         if order_cost > cash:
             print(f"Skip {ticker}: insufficient cash (${cash:,.2f}) for ${order_cost:,.2f}.")
             continue
@@ -145,43 +167,50 @@ def main():
         print(f"Symbol      : {ticker}")
         print(f"Qty         : {qty}")
         print(f"Est. Cost   : ${order_cost:,.2f}")
-        print(f"Entry       : ${entry_price:,.2f}")
+        print(f"Live Price  : ${live_price:,.2f} (Signal Entry: ${entry_price:,.2f})")
         print(f"Target      : ${target_price:,.2f}")
         print(f"Stop Loss   : ${stop_loss:,.2f}")
 
         if DRY_RUN:
             print("[DRY_RUN = True] Order simulated only.")
+            executed_count += 1
         else:
-            bracket_order = MarketOrderRequest(
-                symbol=ticker,
-                qty=qty,
-                side=OrderSide.BUY,
-                time_in_force=TimeInForce.DAY,
-                order_class="bracket",
-                take_profit=TakeProfitRequest(limit_price=target_price),
-                stop_loss=StopLossRequest(stop_price=stop_loss),
-            )
-            response = trading_client.submit_order(order_data=bracket_order)
-            print(f"[SENT] Order ID: {response.id} | Status: {response.status}")
+            try:
+                bracket_order = MarketOrderRequest(
+                    symbol=ticker,
+                    qty=qty,
+                    side=OrderSide.BUY,
+                    time_in_force=TimeInForce.DAY,
+                    order_class="bracket",
+                    take_profit=TakeProfitRequest(limit_price=target_price),
+                    stop_loss=StopLossRequest(stop_price=stop_loss),
+                )
+                response = trading_client.submit_order(order_data=bracket_order)
+                print(f"[SENT] Order ID: {response.id} | Status: {response.status}")
 
-            now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-            msg = (
-                f"✅ تم إرسال أمر شراء (Alpaca Paper)\n"
-                f"• السهم: {ticker}\n"
-                f"• الكمية: {qty} سهم\n"
-                f"• سعر الإشارة التقديري: ${entry_price:,.2f}\n"
-                f"• الهدف (Target): ${target_price:,.2f}\n"
-                f"• وقف الخسارة (Stop Loss): ${stop_loss:,.2f}\n"
-                f"• التكلفة التقديرية: ${order_cost:,.2f}\n"
-                f"• حالة الأمر: {response.status}\n"
-                f"• التاريخ والوقت: {now_utc}"
-            )
-            sent_messages.append(msg)
+                now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                msg = (
+                    f"✅ تم إرسال أمر شراء (Alpaca Paper)\n"
+                    f"• السهم: {ticker}\n"
+                    f"• الكمية: {qty} سهم\n"
+                    f"• السعر التقريبي وقت التنفيذ: ${live_price:,.2f}\n"
+                    f"• الهدف (Target): ${target_price:,.2f}\n"
+                    f"• وقف الخسارة (Stop Loss): ${stop_loss:,.2f}\n"
+                    f"• التكلفة التقديرية: ${order_cost:,.2f}\n"
+                    f"• حالة الأمر: {response.status}\n"
+                    f"• التاريخ والوقت: {now_utc}"
+                )
+                sent_messages.append(msg)
 
-            cash -= order_cost
-            active_symbols.add(ticker)
-
-        executed_count += 1
+                cash -= order_cost
+                active_symbols.add(ticker)
+                executed_count += 1
+            except APIError as api_err:
+                print(f"Skip {ticker}: Alpaca APIError -> {api_err}")
+                continue
+            except Exception as exc:
+                print(f"Skip {ticker}: unexpected error -> {exc}")
+                continue
 
     if sent_messages:
         full_notification = "\n\n".join(sent_messages)
