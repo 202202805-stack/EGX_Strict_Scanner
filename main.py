@@ -19,8 +19,8 @@ REJECTION_POWER = 0.16
 TARGET_PROFIT = 0.05
 STOP_LOSS = 0.04
 
-# 🚨 الفلتر: أقصى نسبة مئوية مسموح بها لإغلاق يوم اللمس بعيداً عن الدعم (1.5%)
-MAX_ENTRY_SLIPPAGE = 0.015
+# 🚨 الفلتر: أقصى نسبة مئوية مسموح بها لإغلاق يوم اللمس بعيداً عن الدعم (1.3%)
+MAX_ENTRY_SLIPPAGE = 0.013
 
 # ⏱️ فترة الحظر (بالأيام) عند إلغاء الإشارة بسبب الانزلاق السعري العالي
 SLIPPAGE_COOLDOWN_DAYS = 3
@@ -477,32 +477,31 @@ class SuppressStdOut:
 
 def fetch_tradingview_filtered_snapshot(target_tickers):
   """
-    جلب بيانات الجلسة المتاحة من TradingView للأسهم المحددة في target_tickers فقط.
-    يعيد قاموساً مفتاحه رمز السهم (كما هو في us_stocks مثل BRK-B) وقيمته بيانات OHLC وتاريخ الجلسة.
+    جلب بيانات الجلسة المتاحة من TradingView وتصفيتها محلياً على target_tickers فقط.
     """
   url = "https://scanner.tradingview.com/america/scan"
 
-  # في TradingView تُكتب الرموز ذات الشرطة بنقطة غالباً مثل BRK.B
-  tv_to_yf = {}
-  tv_query_symbols = []
+  alias_map = {}
   for sym in target_tickers:
-    tv_sym = sym.replace("-", ".")
-    tv_query_symbols.append(tv_sym)
-    tv_to_yf[tv_sym.upper()] = sym
-    tv_to_yf[sym.upper()] = sym
+    s_up = sym.upper()
+    alias_map[s_up] = sym
+    alias_map[s_up.replace("-", ".")] = sym
+    alias_map[s_up.replace(".", "-")] = sym
 
   payload = {
-      "symbols": {"tickers": tv_query_symbols, "query": {"types": []}},
-      "columns": [
-          "name",
-          "open",
-          "high",
-          "low",
-          "close",
-          "update_mode",
-          "time",
+      "filter": [
+          {"left": "name", "operation": "nempty"},
+          {
+              "left": "exchange",
+              "operation": "in_range",
+              "right": ["NYSE", "NASDAQ", "AMEX"],
+          },
+          {"left": "is_primary", "operation": "equal", "right": True},
       ],
-      "range": [0, max(len(tv_query_symbols) + 50, 1000)],
+      "options": {"active_symbols_only": True},
+      "columns": ["name", "open", "high", "low", "close"],
+      "sort": {"sortBy": "name", "sortOrder": "asc"},
+      "range": [0, 15000],
   }
   headers = {
       "User-Agent": "Mozilla/5.0",
@@ -513,16 +512,23 @@ def fetch_tradingview_filtered_snapshot(target_tickers):
   tv_map = {}
   try:
     res = requests.post(url, json=payload, headers=headers, timeout=20)
-    res.raise_for_status()
+    if res.status_code != 200:
+      print(f"⚠️ TradingView رجع كود {res.status_code}: {res.text[:200]}")
+      return tv_map
+
     rows = res.json().get("data", [])
+    session_date = datetime.now().date()
 
     for item in rows:
       full_sym = item.get("s", "")
       raw_sym = (
           full_sym.split(":")[-1].upper() if ":" in full_sym else full_sym.upper()
       )
-      mapped_sym = tv_to_yf.get(raw_sym)
-      if not mapped_sym:
+      if raw_sym not in alias_map:
+        continue
+
+      mapped_sym = alias_map[raw_sym]
+      if mapped_sym in tv_map:
         continue
 
       d = item.get("d", [])
@@ -536,13 +542,6 @@ def fetch_tradingview_filtered_snapshot(target_tickers):
 
       if open_p is None or close_p is None:
         continue
-
-      session_date = datetime.now().date()
-      if len(d) > 6 and d[6]:
-        try:
-          session_date = datetime.fromtimestamp(float(d[6])).date()
-        except Exception:
-          session_date = datetime.now().date()
 
       tv_map[mapped_sym] = {
           "date": session_date,
