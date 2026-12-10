@@ -4,6 +4,8 @@ import os
 import pandas as pd
 import requests
 from alpaca.common.exceptions import APIError
+from alpaca.data.historical import StockHistoricalDataClient
+from alpaca.data.requests import StockLatestTradeRequest
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest, GetOrdersRequest
 from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
@@ -57,20 +59,30 @@ def find_scanner_excel() -> str:
     return matches[0]
 
 
-def get_latest_market_price(trading_client: TradingClient, symbol: str, fallback_price: float) -> float:
+def get_latest_market_price(
+    data_client: StockHistoricalDataClient,
+    symbol: str,
+    fallback_price: float,
+) -> float:
     try:
-        latest_trade = trading_client.get_latest_trade(symbol)
-        if latest_trade and getattr(latest_trade, "price", None):
-            price = float(latest_trade.price)
+        request = StockLatestTradeRequest(symbol_or_symbols=symbol)
+        latest_trades = data_client.get_stock_latest_trade(request)
+        trade = latest_trades.get(symbol)
+        if trade and getattr(trade, "price", None):
+            price = float(trade.price)
             if price > 0:
                 return round(price, 2)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            f"[Price Warning] Could not fetch live market price for {symbol}, "
+            f"falling back to Entry Price (${fallback_price:,.2f}): {exc}"
+        )
     return fallback_price
 
 
 def main():
     trading_client = TradingClient(API_KEY, SECRET_KEY, paper=True)
+    data_client = StockHistoricalDataClient(API_KEY, SECRET_KEY)
 
     account = trading_client.get_account()
     open_positions = trading_client.get_all_positions()
@@ -144,7 +156,7 @@ def main():
             print(f"Skip {ticker}: invalid price levels (Entry={entry_price}, Target={target_price}, Stop={stop_loss}).")
             continue
 
-        live_price = get_latest_market_price(trading_client, ticker, entry_price)
+        live_price = get_latest_market_price(data_client, ticker, entry_price)
         if stop_loss >= (live_price - 0.01):
             print(f"Skip {ticker}: stop_loss (${stop_loss:,.2f}) is not below current market price (${live_price:,.2f}).")
             continue
