@@ -1,14 +1,16 @@
-name: EGX Scanner Cron
+name: Partial Fill Sync
 
 on:
+  schedule:
+    # كل ساعة من الاثنين للجمعة أثناء ساعات السوق الأمريكية (13:00 إلى 21:00 UTC)
+    - cron: "0 13-21 * * 1-5"
   workflow_dispatch:
-  repository_dispatch:
 
 permissions:
-  contents: write  # إعطاء صلاحية الكتابة للحفظ في المستودع
+  contents: write
 
 jobs:
-  run-scanner:
+  sync-partial-fills:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -23,24 +25,17 @@ jobs:
         run: |
           pip install pandas numpy requests yfinance openpyxl alpaca-py
 
-      - name: Run Script
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python main.py
-
-      # --- رفع التقرير المحدث والكاش فوراً بعد الفحص ---
-      - name: Commit and Push Report & Cache
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add US_Scanner_Report.xlsx last_sent.txt 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "📊 تحديث تقرير الأسهم والكاش [skip ci]" && git pull --rebase --autostash && git push)
-
-      - name: Execute Trades on Alpaca Paper
+      - name: Sync Partial Fills
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python execute_trades.py
+        run: python sync_partial_fills.py
+
+      - name: Commit and Push Partial Fill State
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add partial_fill_state.json 2>/dev/null || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "🔄 تحديث حالة التنفيذ الجزئي [skip ci]" && git pull --rebase --autostash && git push)
