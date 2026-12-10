@@ -115,9 +115,8 @@ def main() -> None:
     trading_client = TradingClient(API_KEY, SECRET_KEY, paper=True)
     state = load_state()
 
-    # جلب أوامر الشراء المفتوحة فقط لمعرفة هل يوجد تنفيذ جزئي قيد الانتظار
     open_buy_orders = trading_client.get_orders(
-        filter=GetOrdersRequest(status=QueryOrderStatus.OPEN, side=[OrderSide.BUY])
+        filter=GetOrdersRequest(status=QueryOrderStatus.OPEN, side=OrderSide.BUY)
     )
 
     active_partial_orders: dict[str, dict] = {}
@@ -127,7 +126,6 @@ def main() -> None:
         total_qty = int(float(getattr(order, "qty", 0) or 0))
         filled_qty = int(float(getattr(order, "filled_qty", 0) or 0))
 
-        # أمر شراء منفذ جزئياً ولسه له باقي معلق
         if 0 < filled_qty < total_qty:
             active_partial_orders[order_id] = {
                 "symbol": symbol,
@@ -135,7 +133,6 @@ def main() -> None:
                 "total_qty": total_qty,
             }
 
-    # التحقق من الأوامر التي كانت مسجلة كتنفيذ جزئي سابقاً وربما اكتملت الآن (filled_qty == total_qty)
     tracked_ids_to_check = [
         oid for oid, info in state.items() if oid not in active_partial_orders
     ]
@@ -155,20 +152,17 @@ def main() -> None:
         finally:
             state.pop(oid, None)
 
-    # لو مفيش أي تنفيذ جزئي حالي ومفيش أي أوامر مكتملة كانت متابعة -> خروج فوري بدون أي عمل
     if not active_partial_orders:
         save_state(state)
         print("[PartialSync] No active partial fills. Exiting immediately.")
         return
 
-    # فحص الأوامر ذات التنفيذ الجزئي النشط: هل زادت الكمية المنفذة عن آخر مرة؟
     for oid, info in active_partial_orders.items():
         symbol = info["symbol"]
         curr_filled = info["filled_qty"]
         prev_filled = int(state.get(oid, {}).get("filled_qty", -1))
 
         if prev_filled == -1:
-            # أول مرة نرصد هذا التنفيذ الجزئي؛ نسجل حالته ونحدّث الأوامر لو كان هناك كمية جديدة
             state[oid] = {"symbol": symbol, "filled_qty": curr_filled}
             update_exit_orders_for_symbol(trading_client, symbol)
         elif curr_filled > prev_filled:
