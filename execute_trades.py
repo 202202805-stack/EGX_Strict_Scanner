@@ -10,10 +10,11 @@ from alpaca.data.requests import StockLatestTradeRequest
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import (
     LimitOrderRequest,
-    StopOrderRequest,
+    TakeProfitRequest,
+    StopLossRequest,
     GetOrdersRequest,
 )
-from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
+from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus, OrderClass
 
 API_KEY = os.environ.get("ALPACA_API_KEY", "").strip()
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
@@ -41,7 +42,7 @@ TAKE_PROFIT_PCT = 0.05
 STOP_LOSS_PCT = 0.04
 
 # مهلة قصيرة بعد إرسال أمر الشراء لالتقاط التنفيذ الفوري أو الجزئي
-INITIAL_FILL_WAIT_SEC = 3
+INITIAL_FILL_WAIT_SEC = 5
 
 PREFERRED_EXCEL_FILE = "US_Scanner_Report.xlsx"
 
@@ -104,27 +105,21 @@ def place_exit_orders(
     qty: int,
     avg_entry_price: float,
 ) -> tuple[float, float]:
+    # حساب الهدف (+5%) ووقف الخسارة (-4%) بناءً على سعر التنفيذ الفعلي تماماً
     target_price = round(avg_entry_price * (1 + TAKE_PROFIT_PCT), 2)
     stop_price = round(avg_entry_price * (1 - STOP_LOSS_PCT), 2)
 
-    trading_client.submit_order(
-        order_data=LimitOrderRequest(
-            symbol=symbol,
-            qty=qty,
-            side=OrderSide.SELL,
-            time_in_force=TimeInForce.GTC,
-            limit_price=target_price,
-        )
+    oco_order = LimitOrderRequest(
+        symbol=symbol,
+        qty=qty,
+        side=OrderSide.SELL,
+        time_in_force=TimeInForce.GTC,
+        order_class=OrderClass.OCO,
+        limit_price=target_price,
+        take_profit=TakeProfitRequest(limit_price=target_price),
+        stop_loss=StopLossRequest(stop_price=stop_price),
     )
-    trading_client.submit_order(
-        order_data=StopOrderRequest(
-            symbol=symbol,
-            qty=qty,
-            side=OrderSide.SELL,
-            time_in_force=TimeInForce.GTC,
-            stop_price=stop_price,
-        )
-    )
+    trading_client.submit_order(order_data=oco_order)
     return target_price, stop_price
 
 
@@ -256,11 +251,11 @@ def main():
                 current_order = trading_client.get_order_by_id(order_id)
                 filled_qty = int(float(getattr(current_order, "filled_qty", 0) or 0))
                 raw_fill_price = getattr(current_order, "filled_avg_price", None)
-                actual_fill_price = round(float(raw_fill_price), 2) if raw_fill_price else limit_buy_price
 
                 now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-                if filled_qty >= 1:
+                if filled_qty >= 1 and raw_fill_price:
+                    actual_fill_price = round(float(raw_fill_price), 2)
                     target_price, stop_price = place_exit_orders(
                         trading_client=trading_client,
                         symbol=ticker,
@@ -274,13 +269,13 @@ def main():
                         else "• تم تنفيذ كامل الكمية.\n"
                     )
                     msg = (
-                        f"✅ تم إرسال وتنفيذ أمر شراء (Alpaca Paper)\n"
+                        f"✅ تم تنفيذ أمر الشراء وتفعيل الهدف والستوب (Alpaca Paper)\n"
                         f"• السهم: {ticker}\n"
                         f"• الدعم: ${support_price:,.2f} | حد الشراء: ${limit_buy_price:,.2f}\n"
-                        f"• المنفذ حالياً: {filled_qty} من {qty} سهم بسعر ${actual_fill_price:,.2f}\n"
+                        f"• المنفذ حالياً: {filled_qty} من {qty} سهم بسعر تنفيذ فعلي ${actual_fill_price:,.2f}\n"
                         f"{remaining_note}"
-                        f"• الهدف (+5%): ${target_price:,.2f}\n"
-                        f"• وقف الخسارة (-4%): ${stop_price:,.2f}\n"
+                        f"• الهدف (+5% من التنفيذ): ${target_price:,.2f}\n"
+                        f"• وقف الخسارة (-4% من التنفيذ): ${stop_price:,.2f}\n"
                         f"• التاريخ والوقت: {now_utc}"
                     )
                 else:
@@ -289,7 +284,7 @@ def main():
                         f"• السهم: {ticker}\n"
                         f"• الكمية المطلوبة: {qty} سهم\n"
                         f"• سعر الحد الأقصى للشراء: ${limit_buy_price:,.2f} (الدعم: ${support_price:,.2f})\n"
-                        f"• ملاحظة: سيتم احتساب الهدف (+5%) والستوب (-4%) تلقائياً بمجرد التنفيذ.\n"
+                        f"• ملاحظة: سيتم احتساب الهدف (+5%) والستوب (-4%) من سعر التنفيذ الفعلي وإرسال إشعار فور التنفيذ.\n"
                         f"• التاريخ والوقت: {now_utc}"
                     )
 
