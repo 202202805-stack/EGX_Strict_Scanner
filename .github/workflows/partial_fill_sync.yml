@@ -2,12 +2,17 @@ name: Partial Fill Sync
 
 on:
   schedule:
-    # كل ساعة من الاثنين للجمعة أثناء ساعات السوق الأمريكية (13:00 إلى 21:00 UTC)
-    - cron: "0 13-21 * * 1-5"
+    # يعمل كل 10 دقائق من الاثنين للجمعة أثناء ساعات السوق الأمريكية (13:00 إلى 20:59 UTC)
+    - cron: "*/10 13-20 * * 1-5"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# منع تداخل التشغيلات أو تضارب حفظ الملفات في Git
+concurrency:
+  group: alpaca-trading-sync
+  cancel-in-progress: false
 
 jobs:
   sync-partial-fills:
@@ -25,7 +30,7 @@ jobs:
         run: |
           pip install pandas numpy requests yfinance openpyxl alpaca-py
 
-      - name: Sync Partial Fills
+      - name: Sync & Protect Filled Orders (OCO)
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
@@ -38,4 +43,4 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add partial_fill_state.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "🔄 تحديث حالة التنفيذ الجزئي [skip ci]" && git pull --rebase --autostash && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "🔄 تحديث حالة التنفيذ وحماية OCO [skip ci]" && git pull --rebase --autostash && git push)
