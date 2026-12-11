@@ -10,10 +10,11 @@ from alpaca.data.requests import StockLatestTradeRequest
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import (
     LimitOrderRequest,
-    StopOrderRequest,
+    TakeProfitRequest,
+    StopLossRequest,
     GetOrdersRequest,
 )
-from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
+from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus, OrderClass
 
 API_KEY = os.environ.get("ALPACA_API_KEY", "").strip()
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
@@ -40,7 +41,7 @@ SAFE_BUDGET_FACTOR = 0.97
 TAKE_PROFIT_PCT = 0.05
 STOP_LOSS_PCT = 0.04
 
-# مهلة قصيرة بعد إرسال أمر الشراء لالتقاط التنفيذ الفوري أو الجزئي
+# مهلة قصيرة بعد إرسال أمر الشراء لالتقاط التنفيذ الفوري الكامل
 INITIAL_FILL_WAIT_SEC = 3
 
 PREFERRED_EXCEL_FILE = "US_Scanner_Report.xlsx"
@@ -107,24 +108,16 @@ def place_exit_orders(
     target_price = round(avg_entry_price * (1 + TAKE_PROFIT_PCT), 2)
     stop_price = round(avg_entry_price * (1 - STOP_LOSS_PCT), 2)
 
-    trading_client.submit_order(
-        order_data=LimitOrderRequest(
-            symbol=symbol,
-            qty=qty,
-            side=OrderSide.SELL,
-            time_in_force=TimeInForce.GTC,
-            limit_price=target_price,
-        )
+    oco_order = LimitOrderRequest(
+        symbol=symbol,
+        qty=qty,
+        side=OrderSide.SELL,
+        time_in_force=TimeInForce.GTC,
+        order_class=OrderClass.OCO,
+        take_profit=TakeProfitRequest(limit_price=target_price),
+        stop_loss=StopLossRequest(stop_price=stop_price),
     )
-    trading_client.submit_order(
-        order_data=StopOrderRequest(
-            symbol=symbol,
-            qty=qty,
-            side=OrderSide.SELL,
-            time_in_force=TimeInForce.GTC,
-            stop_price=stop_price,
-        )
-    )
+    trading_client.submit_order(order_data=oco_order)
     return target_price, stop_price
 
 
@@ -260,36 +253,29 @@ def main():
 
                 now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-                if filled_qty >= 1:
+                if filled_qty == qty:
                     target_price, stop_price = place_exit_orders(
                         trading_client=trading_client,
                         symbol=ticker,
                         qty=filled_qty,
                         avg_entry_price=actual_fill_price,
                     )
-                    remaining_qty = qty - filled_qty
-                    remaining_note = (
-                        f"• المتبقي المعلّق (GTC @ ${limit_buy_price:,.2f}): {remaining_qty} سهم\n"
-                        if remaining_qty > 0
-                        else "• تم تنفيذ كامل الكمية.\n"
-                    )
                     msg = (
-                        f"✅ تم إرسال وتنفيذ أمر شراء (Alpaca Paper)\n"
+                        f"✅ تم تنفيذ أمر الشراء بالكامل وربط الهدف والستوب (Alpaca Paper)\n"
                         f"• السهم: {ticker}\n"
-                        f"• الدعم: ${support_price:,.2f} | حد الشراء: ${limit_buy_price:,.2f}\n"
-                        f"• المنفذ حالياً: {filled_qty} من {qty} سهم بسعر ${actual_fill_price:,.2f}\n"
-                        f"{remaining_note}"
+                        f"• الكمية المنفذة: {filled_qty} من {qty} سهم\n"
+                        f"• سعر التنفيذ الفعلي: ${actual_fill_price:,.2f}\n"
                         f"• الهدف (+5%): ${target_price:,.2f}\n"
                         f"• وقف الخسارة (-4%): ${stop_price:,.2f}\n"
                         f"• التاريخ والوقت: {now_utc}"
                     )
                 else:
                     msg = (
-                        f"⏳ تم وضع أمر شراء معلّق GTC (Alpaca Paper)\n"
+                        f"⏳ تم وضع أمر شراء GTC (Alpaca Paper)\n"
                         f"• السهم: {ticker}\n"
-                        f"• الكمية المطلوبة: {qty} سهم\n"
+                        f"• المنفذ حالياً: {filled_qty} من {qty} سهم\n"
                         f"• سعر الحد الأقصى للشراء: ${limit_buy_price:,.2f} (الدعم: ${support_price:,.2f})\n"
-                        f"• ملاحظة: سيتم احتساب الهدف (+5%) والستوب (-4%) تلقائياً بمجرد التنفيذ.\n"
+                        f"• ملاحظة: سيتولى سكربت المزامنة احتساب الهدف (+5%) والستوب (-4%) من سعر التنفيذ الفعلي بمجرد اكتمال الشراء.\n"
                         f"• التاريخ والوقت: {now_utc}"
                     )
 
