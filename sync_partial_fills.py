@@ -1,16 +1,11 @@
 from datetime import datetime, timezone
+import json
 import os
 import time
 import requests
-from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import (
-    LimitOrderRequest,
-    TakeProfitRequest,
-    StopLossRequest,
-    GetOrdersRequest,
-)
-from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus, OrderClass
+from alpaca.trading.requests import LimitOrderRequest, StopOrderRequest, GetOrdersRequest
+from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
 
 API_KEY = os.environ.get("ALPACA_API_KEY", "").strip()
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "").strip()
@@ -23,6 +18,7 @@ if not API_KEY or not SECRET_KEY:
 
 TAKE_PROFIT_PCT = 0.05
 STOP_LOSS_PCT = 0.04
+STATE_FILE = "partial_fill_state.json"
 
 
 def send_telegram_message(text: str) -> None:
@@ -35,93 +31,148 @@ def send_telegram_message(text: str) -> None:
         print(f"[Telegram] Error: {exc}")
 
 
-def submit_oco_exit(
-    trading_client: TradingClient,
-    symbol: str,
-    qty: int,
-    avg_entry: float,
-) -> tuple[float, float]:
+def load_state() -> dict:
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_state(state: dict) -> None:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+
+
+def update_exit_orders_for_symbol(trading_client: TradingClient, symbol: str) -> None:
+    symbol = symbol.strip().upper()
+    time.sleep(1)
+
+    try:
+        pos = trading_client.get_open_position(symbol)
+    except Exception:
+        print(f"[PartialSync] No open position found for {symbol}, skipping.")
+        return
+
+    pos_qty = int(float(pos.qty))
+    avg_entry = round(float(pos.avg_entry_price), 2)
+    if pos_qty < 1 or avg_entry <= 0:
+        return
+
     new_tp = round(avg_entry * (1 + TAKE_PROFIT_PCT), 2)
     new_sl = round(avg_entry * (1 - STOP_LOSS_PCT), 2)
 
-    oco_order = LimitOrderRequest(
-        symbol=symbol,
-        qty=qty,
-        side=OrderSide.SELL,
-        time_in_force=TimeInForce.GTC,
-        order_class=OrderClass.OCO,
-        take_profit=TakeProfitRequest(limit_price=new_tp),
-        stop_loss=StopLossRequest(stop_price=new_sl),
+    open_orders = trading_client.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.OPEN))
+    old_sell_orders = [
+        o for o in open_orders
+        if getattr(o, "symbol", "").strip().upper() == symbol and o.side == OrderSide.SELL
+    ]
+
+    for old_ord in old_sell_orders:
+        try:
+            trading_client.cancel_order_by_id(old_ord.id)
+        except Exception as exc:
+            print(f"[PartialSync] Failed cancelling order {old_ord.id}: {exc}")
+
+    time.sleep(1)
+
+    trading_client.submit_order(
+        order_data=LimitOrderRequest(
+            symbol=symbol,
+            qty=pos_qty,
+            side=OrderSide.SELL,
+            time_in_force=TimeInForce.GTC,
+            limit_price=new_tp,
+        )
     )
-    trading_client.submit_order(order_data=oco_order)
-    return new_tp, new_sl
+    trading_client.submit_order(
+        order_data=StopOrderRequest(
+            symbol=symbol,
+            qty=pos_qty,
+            side=OrderSide.SELL,
+            time_in_force=TimeInForce.GTC,
+            stop_price=new_sl,
+        )
+    )
+
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    msg = (
+        f"🔄 تحديث بعد تنفيذ جزء إضافي/متبقي (Alpaca Paper)\n"
+        f"• السهم: {symbol}\n"
+        f"• إجمالي الكمية الحالية: {pos_qty} سهم\n"
+        f"• متوسط سعر الشراء المدمج: ${avg_entry:,.2f}\n"
+        f"• الهدف المحدث (+5%): ${new_tp:,.2f}\n"
+        f"• وقف الخسارة المحدث (-4%): ${new_sl:,.2f}\n"
+        f"• الوقت: {now_utc}"
+    )
+    print(msg)
+    send_telegram_message(msg)
 
 
 def main() -> None:
     trading_client = TradingClient(API_KEY, SECRET_KEY, paper=True)
+    state = load_state()
 
-    open_positions = trading_client.get_all_positions()
-    if not open_positions:
-        print("[Sync] No open positions found.")
+    open_buy_orders = trading_client.get_orders(
+        filter=GetOrdersRequest(status=QueryOrderStatus.OPEN, side=OrderSide.BUY)
+    )
+
+    active_partial_orders: dict[str, dict] = {}
+    for order in open_buy_orders:
+        order_id = str(getattr(order, "id", ""))
+        symbol = str(getattr(order, "symbol", "")).strip().upper()
+        total_qty = int(float(getattr(order, "qty", 0) or 0))
+        filled_qty = int(float(getattr(order, "filled_qty", 0) or 0))
+
+        if 0 < filled_qty < total_qty:
+            active_partial_orders[order_id] = {
+                "symbol": symbol,
+                "filled_qty": filled_qty,
+                "total_qty": total_qty,
+            }
+
+    tracked_ids_to_check = [
+        oid for oid, info in state.items() if oid not in active_partial_orders
+    ]
+
+    for oid in tracked_ids_to_check:
+        info = state[oid]
+        symbol = info.get("symbol", "").strip().upper()
+        prev_filled = int(info.get("filled_qty", 0))
+        try:
+            updated_order = trading_client.get_order_by_id(oid)
+            curr_filled = int(float(getattr(updated_order, "filled_qty", 0) or 0))
+            if curr_filled > prev_filled and symbol:
+                print(f"[PartialComplete] {symbol} ({oid}): filled increased {prev_filled} -> {curr_filled}")
+                update_exit_orders_for_symbol(trading_client, symbol)
+        except Exception as exc:
+            print(f"[PartialSync] Error checking tracked order {oid}: {exc}")
+        finally:
+            state.pop(oid, None)
+
+    if not active_partial_orders:
+        save_state(state)
+        print("[PartialSync] No active partial fills. Exiting immediately.")
         return
 
-    open_orders = trading_client.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.OPEN))
+    for oid, info in active_partial_orders.items():
+        symbol = info["symbol"]
+        curr_filled = info["filled_qty"]
+        prev_filled = int(state.get(oid, {}).get("filled_qty", -1))
 
-    for pos in open_positions:
-        symbol = pos.symbol.strip().upper()
-        pos_qty = int(float(pos.qty))
-        avg_entry = round(float(pos.avg_entry_price), 2)
+        if prev_filled == -1:
+            state[oid] = {"symbol": symbol, "filled_qty": curr_filled}
+            update_exit_orders_for_symbol(trading_client, symbol)
+        elif curr_filled > prev_filled:
+            print(f"[PartialProgress] {symbol} ({oid}): filled increased {prev_filled} -> {curr_filled}")
+            state[oid] = {"symbol": symbol, "filled_qty": curr_filled}
+            update_exit_orders_for_symbol(trading_client, symbol)
+        else:
+            print(f"[PartialSync] {symbol} ({oid}): still {curr_filled}/{info['total_qty']} (no change yet).")
 
-        if pos_qty < 1 or avg_entry <= 0:
-            continue
-
-        # 1. التحقق من عدم وجود أمر شراء مفتوح لنفس السهم لتجنب رفض Wash Trade من Alpaca
-        pending_buys = [
-            o for o in open_orders
-            if getattr(o, "symbol", "").strip().upper() == symbol and o.side == OrderSide.BUY
-        ]
-        if pending_buys:
-            print(f"[Sync] {symbol}: Still has a pending BUY order. Waiting for full fill before placing exits.")
-            continue
-
-        # 2. التحقق مما إذا كان السهم يمتلك بالفعل أوامر بيع (هدف/ستوب) تغطي كامل الكمية
-        existing_sells = [
-            o for o in open_orders
-            if getattr(o, "symbol", "").strip().upper() == symbol and o.side == OrderSide.SELL
-        ]
-        covered_qty = sum(int(float(getattr(o, "qty", 0) or 0)) for o in existing_sells)
-
-        if existing_sells and covered_qty >= pos_qty:
-            print(f"[Sync] {symbol}: Exit orders already active for {pos_qty} shares.")
-            continue
-
-        # 3. إلغاء أي أوامر بيع قديمة غير مكتملة الكمية إن وجدت
-        for old_ord in existing_sells:
-            try:
-                trading_client.cancel_order_by_id(old_ord.id)
-                time.sleep(1)
-            except Exception as exc:
-                print(f"[Sync] Error cancelling old order {old_ord.id}: {exc}")
-
-        # 4. حساب الهدف والستوب من سعر التنفيذ الفعلي وإرسالهما للمنصة بصيغة OCO
-        try:
-            new_tp, new_sl = submit_oco_exit(trading_client, symbol, pos_qty, avg_entry)
-            now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-            msg = (
-                f"🎯 تم ربط الهدف ووقف الخسارة بسعر التنفيذ الفعلي (Alpaca Paper)\n"
-                f"• السهم: {symbol}\n"
-                f"• الكمية المنفذة: {pos_qty} سهم\n"
-                f"• سعر التنفيذ الفعلي: ${avg_entry:,.2f}\n"
-                f"• الهدف المحسوب (+5%): ${new_tp:,.2f}\n"
-                f"• وقف الخسارة المحسوب (-4%): ${new_sl:,.2f}\n"
-                f"• الوقت: {now_utc}"
-            )
-            print(msg)
-            send_telegram_message(msg)
-        except APIError as api_err:
-            print(f"[Sync Error] {symbol}: Alpaca rejected OCO order -> {api_err}")
-        except Exception as exc:
-            print(f"[Sync Error] {symbol}: Unexpected error -> {exc}")
+    save_state(state)
 
 
 if __name__ == "__main__":
