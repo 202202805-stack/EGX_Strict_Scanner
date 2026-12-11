@@ -52,7 +52,6 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    # الاحتفاظ بآخر 100 أمر بيع تم الإشعار عنه فقط لمنع تضخم الملف
     if len(state.get("notified_sell_ids", [])) > 100:
         state["notified_sell_ids"] = state["notified_sell_ids"][-100:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
@@ -129,7 +128,6 @@ def check_closed_sell_orders(trading_client: TradingClient, state: dict) -> None
         filter=GetOrdersRequest(status=QueryOrderStatus.CLOSED, limit=30)
     )
 
-    # تهيئة القائمة في أول تشغيل حتى لا يرسل إشعارات لصفقات قديمة جداً من الأسابيع الماضية
     if not notified_ids and not os.path.exists(STATE_FILE):
         for o in closed_orders:
             if getattr(o, "side", None) == OrderSide.SELL:
@@ -148,7 +146,6 @@ def check_closed_sell_orders(trading_client: TradingClient, state: dict) -> None
         filled_qty = int(float(getattr(order, "filled_qty", 0) or 0))
         raw_sell_price = getattr(order, "filled_avg_price", None)
 
-        # تجاهل الأوامر الملغاة التي لم يُنفذ منها شيء
         if filled_qty < 1 or not raw_sell_price:
             notified_ids.add(oid)
             continue
@@ -157,7 +154,6 @@ def check_closed_sell_orders(trading_client: TradingClient, state: dict) -> None
         sell_price = round(float(raw_sell_price), 2)
         order_type_str = str(getattr(order, "type", "")).lower()
 
-        # استرجاع سعر الشراء المسجل لحساب الربح أو الخسارة بدقة
         saved_pos = positions_history.get(symbol, {})
         entry_price = float(saved_pos.get("avg_entry", 0) or 0)
 
@@ -249,6 +245,10 @@ def main() -> None:
             positions_state[symbol] = {"qty": pos_qty, "avg_entry": avg_entry}
 
     save_state(state)
+
+
+if __name__ == "__main__":
+    main()
 
 
 if __name__ == "__main__":
