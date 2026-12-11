@@ -13,7 +13,7 @@ warnings.filterwarnings("ignore")
 
 # --- الإعدادات الفنية ---
 LOOKBACK = 7
-SENSITIVITY = 0.02
+SENSITIVITY = 0.015
 MIN_DAYS_GAP = 20
 REJECTION_POWER = 0.16
 TARGET_PROFIT = 0.05
